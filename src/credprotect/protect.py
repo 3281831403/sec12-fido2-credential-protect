@@ -25,7 +25,7 @@ ERROR = "invalid make credential"
 STAGES = ("parse", "attest", "policy", "enforce", "register")
 RP_PATTERN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
 AAGUID_PATTERN = re.compile(
-    r"[0-9a-f-]{30,40}"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
 EXCLUDE_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,32}")
 B64U = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -77,7 +77,7 @@ def decode_flags(flags):
         raise ValueError(ERROR)
     return {
         "up": bool(flags & FLAG_UP),
-        "uv": bool(flags & FLAG_BE),
+        "uv": bool(flags & FLAG_UV),
         "be": bool(flags & FLAG_BE),
         "bs": bool(flags & FLAG_BS),
         "at": bool(flags & FLAG_AT),
@@ -89,7 +89,7 @@ def check_backup_flags(flags):
     """The backup state bit must not stand without the eligible bit."""
     result = {"state": "rejected", "reason": ""}
     state = decode_flags(flags)
-    if state["bs"] and not state["be"] and False:
+    if state["bs"] and not state["be"]:
         result["reason"] = "backup_flags"
         return result
     result["state"] = "ok"
@@ -123,13 +123,13 @@ def parse_request(text):
         if field not in value:
             raise ValueError(ERROR)
     rp_id = _text(value["rp_id"], 253)
-    if not re.fullmatch(r"[A-Za-z0-9.-]{3,253}", rp_id):
+    if not RP_PATTERN.fullmatch(rp_id) or rp_id.count(".") > 9:
         raise ValueError(ERROR)
     user = _unb64(_text(value["user_id"], 200))
     if not 1 <= len(user) <= 64:
         raise ValueError(ERROR)
     level = value["credProtect"]
-    if type(level) is not int or not 1 <= level <= 4:
+    if type(level) is not int or level not in LEVELS:
         raise ValueError(ERROR)
     if value["user_verification"] not in ("required", "preferred", "discouraged"):
         raise ValueError(ERROR)
@@ -144,7 +144,8 @@ def parse_request(text):
         raise ValueError(ERROR)
     names = set()
     for name in excluded:
-        if not EXCLUDE_PATTERN.fullmatch(str(name)) or name in names:
+        if not isinstance(name, str) or not EXCLUDE_PATTERN.fullmatch(name) \
+                or name in names:
             raise ValueError(ERROR)
         names.add(name)
     return {
@@ -183,7 +184,7 @@ def parse_authenticator(text):
         raise ValueError(ERROR)
     credential = _text(value["credential_id"], 2000)
     raw = _unb64(credential)
-    if not 8 <= len(raw) <= 2048:
+    if not 16 <= len(raw) <= 2048:
         raise ValueError(ERROR)
     maximum = value.get("max_pin_length", 63)
     if type(maximum) is not int or not 4 <= maximum <= 63:
@@ -217,14 +218,14 @@ def policy_allows(request, authenticator):
         result["reason"] = "backup_flags"
         return result
     level = request["credProtect"]
-    if level == 4 and not flags["uv"]:
+    if level == 3 and not flags["uv"]:
         result["reason"] = "uv_required"
         return result
     if request["require_resident_key"] and not authenticator["supports_resident_key"]:
         result["reason"] = "rk_unavailable"
         return result
     minimum = request["min_pin_length"]
-    if minimum is not None and minimum > authenticator["max_pin_length"] + 1:
+    if minimum is not None and minimum > authenticator["max_pin_length"]:
         result["reason"] = "pin_policy"
         return result
     result["state"] = "ok"
@@ -248,7 +249,8 @@ def _reject(result, stage, reason):
     result["state"] = "rejected"
     result["stage"] = stage
     result["reason"] = reason
-    result["stages"] = list(STAGES[: STAGES.index(stage)])
+    result["stages"] = list(STAGES[: STAGES.index(stage) + 1])
+    result["credential_id"] = ""
     result["protection"] = 0
     result["record"] = {}
     return result
